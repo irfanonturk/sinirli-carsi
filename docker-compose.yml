@@ -1,0 +1,78 @@
+name: sinirli-carsi
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sinirlicarsi_db}
+      POSTGRES_USER: ${POSTGRES_USER:-sinirli_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/setup-local.ps1 first}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sinirli_admin} -d ${POSTGRES_DB:-sinirlicarsi_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6385}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  mailpit:
+    image: axllent/mailpit:v1.29
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+  seq:
+    image: datalust/seq:2025.2
+    profiles: ["observability"]
+    environment:
+      ACCEPT_EULA: ${SEQ_ACCEPT_EULA:-N}
+      SEQ_FIRSTRUN_NOAUTHENTICATION: "true"
+    ports:
+      - "127.0.0.1:${SEQ_UI_PORT:-5345}:80"
+  api:
+    build:
+      context: ./backend
+      dockerfile: src/SinirliCarsi.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-sinirlicarsi_db};Username=${POSTGRES_USER:-sinirli_admin};Password=${POSTGRES_PASSWORD:?Run scripts/setup-local.ps1 first}
+      ConnectionStrings__Redis: redis:6379
+      Jwt__Secret: ${JWT_SECRET:?Run scripts/setup-local.ps1 first}
+      Jwt__Issuer: ${JWT_ISSUER:-SinirliCarsi.Api}
+      Jwt__Audience: ${JWT_AUDIENCE:-SinirliCarsi.Client}
+      Cors__AllowedOrigins: http://localhost:${FRONTEND_PORT:-4100};http://127.0.0.1:${FRONTEND_PORT:-4100}
+      SeedDemoData: ${SEED_DEMO_DATA:-false}
+      Demo__Password: ${DEMO_PASSWORD:-}
+      Smtp__Host: mailpit
+      Smtp__Port: 1025
+      Seq__ServerUrl: ${SEQ_SERVER_URL:-}
+    ports:
+      - "127.0.0.1:${API_PORT:-5100}:8080"
+    volumes:
+      - product_uploads:/app/wwwroot/uploads/products
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:${API_PORT:-5100}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-4100}:80"
+    depends_on:
+      - api
+volumes:
+  postgres_data:
+  product_uploads:
