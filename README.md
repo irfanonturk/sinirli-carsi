@@ -52,6 +52,48 @@ The backend separates **Domain**, **Application**, **Infrastructure** and **Api*
 
 SOLID is reflected in focused responsibilities, application interfaces, replaceable infrastructure adapters and the `ICustomizationPricingStrategy` implementations. This is a small practical implementation, with the remaining tradeoffs recorded in [architecture decisions](docs/ARCHITECTURE.md).
 
+### Architecture at a glance
+
+```mermaid
+flowchart LR
+    UI["React / TypeScript"] -->|HTTP / JWT| API["ASP.NET Core API"]
+    API --> APP["Application services<br/>Orders and pricing"]
+    APP --> DOMAIN["Domain entities<br/>Stock rules"]
+    APP --> CONTRACTS["Application contracts"]
+    INFRA["Infrastructure adapters"] -.->|implement| CONTRACTS
+    INFRA --> DB[("PostgreSQL / EF Core")]
+    INFRA --> LOCK[("Redis stock locks")]
+    INFRA --> MAIL["Local Mailpit / SMTP"]
+```
+
+Solid arrows show the main calls and adapter connections; the dotted arrow shows interface implementation. The API composition root registers the adapters. `IApplicationDbContext` exposes EF Core types, so the Application layer is not ORM independent.
+
+<details>
+<summary>Checkout and seller-order flow</summary>
+
+```mermaid
+flowchart TD
+    CART["Authenticated customer submits cart<br/>Product IDs, quantities and options"] --> VALIDATE{"Cart limits valid?"}
+    VALIDATE -->|No| REJECT["Reject request"]
+    VALIDATE -->|Yes| ACQUIRE["Sort product IDs<br/>Acquire Redis lock handles"]
+    ACQUIRE --> LOCKED{"All locks acquired?"}
+    LOCKED -->|No| BUSY["Reject busy checkout"]
+    LOCKED -->|Yes| LOAD["Load products and stores"]
+    LOAD --> STOCK{"Products exist and<br/>stock is sufficient?"}
+    STOCK -->|No| REJECT
+    STOCK -->|Yes| GROUP["Decrease tracked stock<br/>Group items by store<br/>Calculate customization prices"]
+    GROUP --> TOTAL["Calculate vendor subtotals<br/>Commission and seller payout"]
+    TOTAL --> SAVE["EF Core saves order graph<br/>and stock changes together"]
+    SAVE --> WRITE{"Concurrency check passes?"}
+    WRITE -->|No| CONFLICT["Return HTTP 409"]
+    WRITE -->|Yes| EMAIL["Start confirmation email<br/>Best-effort background task"]
+    EMAIL --> RESPONSE["Return order and vendor packages"]
+```
+
+Acquired lock handles are released in `finally` on success or failure. Redis uses a five-second lease; database concurrency checks remain necessary. Payment is simulated, and confirmation email has no durable queue. See [architecture notes](docs/ARCHITECTURE.md) for the implementation limits.
+
+</details>
+
 ```text
 backend/src/
   SinirliCarsi.Domain/          Entities, enums and domain exceptions
